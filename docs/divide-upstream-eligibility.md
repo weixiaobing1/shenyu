@@ -30,6 +30,16 @@ section status in `manifest.json` before interpreting the rows.
 | `breaker.phase`, `breaker.remainingWaitMillis` | `ORDINARY_ALLOWED`, `WAITING`, `PROBE_ELIGIBLE` or `PROBE_IN_FLIGHT` describe the selector/address circuit breaker. The remaining wait applies to `WAITING`. One real request must acquire a recovery probe. Diagnostic collection does not acquire one. |
 | `selectorRef`, `endpointRef` | Process-keyed opaque references. Identical endpoint addresses in different selectors have separate references. Restarting the gateway changes the references. |
 
+A gateway can publish an endpoint in the pool before its first local probe.
+If the pool changes between two bundle captures, the same discovery timestamp
+can appear alongside different membership values. Use that timestamp to date
+the discovery update only.
+
+Within one gateway process, an equivalent discovery refresh preserves the
+cached endpoint's health history. Removing the endpoint and adding it back
+with the same identity can produce the same `endpointRef` with fresh health
+state. A matching reference alone cannot establish continuous availability.
+
 A ready member can be in the local pool while its breaker is waiting. A draining
 member can leave the healthy pool while its breaker permits ordinary traffic.
 Neither state by itself establishes how a canary, sticky or explicit-target rule

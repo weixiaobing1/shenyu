@@ -127,4 +127,71 @@ class DivideEligibilityBoundsTest {
         assertNotEquals(rows.get(0).endpointRef(), rows.get(2).endpointRef());
         assertNotEquals(rows.get(0).selectorRef(), rows.get(2).selectorRef());
     }
+
+    @Test
+    void poolChangesDoNotRewriteDiscoveryEvidence() {
+        String selector = "live-pool";
+        UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        DivideEligibilityEvidence evidence = new DivideEligibilityEvidence(NAMESPACE);
+        Upstream member = Upstream.builder().url("origin:8080").healthCheckEnabled(false).build();
+        try {
+            evidence.apply(NAMESPACE, selector, List.of(member), () -> manager.submitDiscovery(selector, List.of(member)));
+            DivideEligibilityEvidence.Row initial = onlyRow(evidence);
+            assertEquals("IN_POOL", initial.poolMembership());
+            assertTrue(initial.discovery().appliedAtEpochMs() > 0);
+            assertEquals(0L, member.getLastHealthTimestamp());
+
+            // Change only the live pool, without applying another discovery sample.
+            manager.submit(selector, List.of(Upstream.builder().url("other:8080").healthCheckEnabled(false).build()));
+            DivideEligibilityEvidence.Row excluded = onlyRow(evidence);
+            assertEquals("OUT_OF_POOL", excluded.poolMembership());
+            assertEquals(initial.discovery(), excluded.discovery());
+            assertEquals(initial.endpointRef(), excluded.endpointRef());
+
+            manager.removeByKey(selector);
+            DivideEligibilityEvidence.Row missing = onlyRow(evidence);
+            assertEquals("NO_PUBLISHED_POOL", missing.poolMembership());
+            assertEquals(initial.discovery(), missing.discovery());
+        } finally {
+            manager.removeByKey(selector);
+        }
+    }
+
+    @Test
+    void refreshPreservesHealthHistoryButReaddingTheSameAddressStartsFresh() {
+        String selector = "readded-origin";
+        UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        DivideEligibilityEvidence evidence = new DivideEligibilityEvidence(NAMESPACE);
+        Upstream member = Upstream.builder().url("origin:8080").healthCheckEnabled(false).build();
+        try {
+            evidence.apply(NAMESPACE, selector, List.of(member), () -> manager.submitDiscovery(selector, List.of(member)));
+            String reference = onlyRow(evidence).endpointRef();
+            member.setLastHealthTimestamp(123L);
+            List<Upstream> refresh = List.of(Upstream.builder().url(member.getUrl()).healthCheckEnabled(false).build());
+            evidence.apply(NAMESPACE, selector, refresh, () -> manager.submitDiscovery(selector, refresh));
+            assertEquals(reference, onlyRow(evidence).endpointRef());
+            assertEquals(123L, manager.findAllUpstreamListBySelectorId(selector).get(0).getLastHealthTimestamp());
+
+            evidence.apply(NAMESPACE, selector, List.of(), () -> manager.submitDiscovery(selector, List.of()));
+            List<DivideEligibilityEvidence.Row> removed = new ArrayList<>();
+            assertTrue(evidence.observe(() -> false, removed::add));
+            assertTrue(removed.isEmpty());
+
+            List<Upstream> replacement = List.of(Upstream.builder().url(member.getUrl()).healthCheckEnabled(false).build());
+            evidence.apply(NAMESPACE, selector, replacement, () -> manager.submitDiscovery(selector, replacement));
+            DivideEligibilityEvidence.Row readded = onlyRow(evidence);
+            assertEquals(reference, readded.endpointRef());
+            assertEquals("IN_POOL", readded.poolMembership());
+            assertEquals(0L, manager.findAllUpstreamListBySelectorId(selector).get(0).getLastHealthTimestamp());
+        } finally {
+            manager.removeByKey(selector);
+        }
+    }
+
+    private DivideEligibilityEvidence.Row onlyRow(final DivideEligibilityEvidence evidence) {
+        List<DivideEligibilityEvidence.Row> rows = new ArrayList<>();
+        assertTrue(evidence.observe(() -> false, rows::add));
+        assertEquals(1, rows.size());
+        return rows.get(0);
+    }
 }
